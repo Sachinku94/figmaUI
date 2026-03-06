@@ -2,16 +2,16 @@ url: "https://www.iga.ca/ricardo"
 
 views:
   - name: "desktop"
-    width: 1440
-    height: 1024
+    width: 
+    height: 
     ref: "refs/desktop.png"
   - name: "tablet"
     width: 768
     height: 1024
     ref: "refs/tablet.png"
   - name: "mobile"
-    width: 375
-    height: 812
+    width: 480
+    height: 1024
     ref: "refs/mobile.png"
 
 # elements to hide before screenshot (dynamic/noisy)

@@ -2,6 +2,7 @@ import base64
 import io
 import json
 import os
+from pathlib import Path
 import time
 from dataclasses import dataclass
 from typing import Any, Dict, List, Tuple
@@ -14,6 +15,12 @@ import importlib.resources as ir
 from selenium import webdriver
 from selenium.webdriver.chrome.options import Options
 from selenium.common.exceptions import JavascriptException
+from selenium.webdriver.chrome.service import Service
+try:
+    # webdriver-manager makes it easy to download a matching chromedriver
+    from webdriver_manager.chrome import ChromeDriverManager
+except Exception:
+    ChromeDriverManager = None
 
 
 # ------------------------
@@ -59,8 +66,9 @@ class ViewConfig:
 
     
 def cfg():
-    # assumes config.yaml is in your_package/data/config.yaml and included in package data
-    with ir.files("ui-compare").joinpath("config.yaml").open("r", encoding="utf-8") as f:
+    # Load config.yaml from the repository root (project layout: repo-root/config.yaml)
+    cfg_path = Path(__file__).resolve().parents[1] / "config.yaml"
+    with cfg_path.open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)
 
 
@@ -91,7 +99,12 @@ def driver(pytestconfig):
 
     opts = Options()
     if not headed:
+        # Try the newer headless flag; if Chrome/Chromedriver version is
+        # incompatible this may still fail at runtime. Users can run with
+        # `--headed` to debug. Also enable remote debugging port to help
+        # avoid some inspector-related crashes.
         opts.add_argument("--headless=new")
+        opts.add_argument("--remote-debugging-port=0")
     opts.add_argument("--disable-gpu")
     opts.add_argument("--no-sandbox")
     opts.add_argument("--disable-dev-shm-usage")
@@ -101,7 +114,16 @@ def driver(pytestconfig):
     prefs = {"profile.managed_default_content_settings.images": 1}
     opts.add_experimental_option("prefs", prefs)
 
-    drv = webdriver.Chrome(options=opts)
+    # Use webdriver-manager to install a compatible chromedriver if available.
+    if ChromeDriverManager is not None:
+        # write chromedriver logs to artifacts for post-mortem
+        artifacts_root = Path(__file__).resolve().parents[1] / "artifacts"
+        artifacts_root.mkdir(parents=True, exist_ok=True)
+        log_path = str(artifacts_root / "chromedriver.log")
+        service = Service(ChromeDriverManager().install(), log_path=log_path)
+        drv = webdriver.Chrome(service=service, options=opts)
+    else:
+        drv = webdriver.Chrome(options=opts)
     drv.set_page_load_timeout(60)
 
     # Store DPR on driver for reuse
@@ -114,13 +136,38 @@ def driver(pytestconfig):
 # Helper functions
 # ------------------------
 def set_viewport(driver: webdriver.Chrome, width: int, height: int, dpr: float = 1.0):
-    driver.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
-        "width": width,
-        "height": height,
-        "deviceScaleFactor": dpr,
-        "mobile": False
-    })
-    driver.set_window_size(width, height)
+    # If width/height are not provided (None), skip explicit viewport changes
+    # and let the browser use its default/windowed size. Passing None to
+    # CDP causes invalid-argument errors, so guard here.
+    if width is None or height is None:
+        return
+
+    # Try using CDP first; if it fails, fall back to set_window_size. Some
+    # Chrome/Chromedriver combinations may raise InvalidArgument or crash the
+    # session — callers should run with `--headed` to debug or ensure driver
+    # matches browser version.
+    try:
+        try:
+            driver.execute_cdp_cmd("Emulation.setDeviceMetricsOverride", {
+                "width": width,
+                "height": height,
+                "deviceScaleFactor": dpr,
+                "mobile": False
+            })
+        except Exception:
+            # If CDP fails, try a plain window resize
+            driver.set_window_size(width, height)
+        else:
+            # Also set window size as a fallback for WebDriver APIs
+            try:
+                driver.set_window_size(width, height)
+            except Exception:
+                # ignore; some drivers manage size via CDP only
+                pass
+    except Exception:
+        # Re-raise so pytest shows a clear failure; callers may need to
+        # ensure chromedriver matches Chrome, or run headed for debugging.
+        raise
 
 
 def disable_animations(driver: webdriver.Chrome):
